@@ -12,15 +12,15 @@
 创建环境：
 
 ```bash
-conda create -n lerobot python=3.10
-conda activate lerobot
+conda create -n panthera-lerobot-v070 python=3.12
+conda activate panthera-lerobot-v070
 ```
 
 安装 LeRobot 和 Panthera-HT 适配包：
 
 ```bash
 cd ~/Panthera-HT/Panthera-HT_lerobot
-pip install -e lerobot
+pip install -e "./lerobot[core_scripts,training]"
 pip install -e Panthera-HT_robot_lerobot
 ```
 
@@ -107,6 +107,7 @@ ACT 示例：
 python lerobot_train.py \
   --dataset.repo_id=local/panthera_demo \
   --policy.type=act \
+  --policy.push_to_hub=false \
   --policy.n_obs_steps=1 \
   --policy.n_action_steps=50 \
   --policy.chunk_size=50 \
@@ -117,7 +118,7 @@ python lerobot_train.py \
   --dataset.image_transforms.max_num_transforms=3 \
   --dataset.image_transforms.random_order=false \
   --output_dir=outputs/train/panthera_act \
-  --wandb.enable=false \
+  --trackio.enable=false \
   --batch_size=4 \
   --steps=50000 \
   --save_freq=10000 \
@@ -130,11 +131,12 @@ Diffusion Policy 示例：
 python lerobot_train.py \
   --dataset.repo_id=local/panthera_demo \
   --policy.type=diffusion \
+  --policy.push_to_hub=false \
   --policy.n_obs_steps=2 \
   --policy.horizon=16 \
   --policy.n_action_steps=8 \
   --output_dir=outputs/train/panthera_diffusion \
-  --wandb.enable=false \
+  --trackio.enable=false \
   --batch_size=4 \
   --steps=100000 \
   --save_freq=10000 \
@@ -148,7 +150,7 @@ python lerobot_train.py \
 - `--steps`: 训练步数。
 - `--save_freq`: 保存 checkpoint 的间隔。
 - `--log_freq`: 打印日志的间隔。
-- `--wandb.enable`: 是否启用 Weights & Biases。
+- `--trackio.enable`: 是否启用 Trackio。
 
 ### 5. 策略评估
 
@@ -206,15 +208,15 @@ This document explains common Panthera-HT workflows with LeRobot: environment se
 Create the environment:
 
 ```bash
-conda create -n lerobot python=3.10
-conda activate lerobot
+conda create -n panthera-lerobot-v070 python=3.12
+conda activate panthera-lerobot-v070
 ```
 
 Install LeRobot and the Panthera-HT adapter package:
 
 ```bash
 cd ~/Panthera-HT/Panthera-HT_lerobot
-pip install -e lerobot
+pip install -e "./lerobot[core_scripts,training]"
 pip install -e Panthera-HT_robot_lerobot
 ```
 
@@ -301,6 +303,7 @@ ACT example:
 python lerobot_train.py \
   --dataset.repo_id=local/panthera_demo \
   --policy.type=act \
+  --policy.push_to_hub=false \
   --policy.n_obs_steps=1 \
   --policy.n_action_steps=50 \
   --policy.chunk_size=50 \
@@ -311,7 +314,7 @@ python lerobot_train.py \
   --dataset.image_transforms.max_num_transforms=3 \
   --dataset.image_transforms.random_order=false \
   --output_dir=outputs/train/panthera_act \
-  --wandb.enable=false \
+  --trackio.enable=false \
   --batch_size=4 \
   --steps=50000 \
   --save_freq=10000 \
@@ -324,11 +327,12 @@ Diffusion Policy example:
 python lerobot_train.py \
   --dataset.repo_id=local/panthera_demo \
   --policy.type=diffusion \
+  --policy.push_to_hub=false \
   --policy.n_obs_steps=2 \
   --policy.horizon=16 \
   --policy.n_action_steps=8 \
   --output_dir=outputs/train/panthera_diffusion \
-  --wandb.enable=false \
+  --trackio.enable=false \
   --batch_size=4 \
   --steps=100000 \
   --save_freq=10000 \
@@ -342,7 +346,7 @@ Common training parameters:
 - `--steps`: number of training steps.
 - `--save_freq`: checkpoint save interval.
 - `--log_freq`: log print interval.
-- `--wandb.enable`: whether to enable Weights & Biases.
+- `--trackio.enable`: whether to enable Trackio.
 
 ### 5. Policy Evaluation
 

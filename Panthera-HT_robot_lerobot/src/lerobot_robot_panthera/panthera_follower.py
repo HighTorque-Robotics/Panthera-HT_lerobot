@@ -5,6 +5,7 @@ import sys
 import logging
 import time
 import threading
+import json
 from functools import cached_property
 from dataclasses import dataclass, field
 
@@ -21,9 +22,27 @@ from lerobot.cameras.opencv.configuration_opencv import OpenCVCameraConfig
 from lerobot.utils.errors import DeviceAlreadyConnectedError, DeviceNotConnectedError
 from lerobot.robots.config import RobotConfig
 
-from .motors.panthera_motors_bus import PantheraMotorsBus
+from .motors.panthera_motors_bus import PantheraConnectionError, PantheraMotorsBus
 
 logger = logging.getLogger(__name__)
+
+
+class PantheraHardwareError(RuntimeError):
+    """A hardware fault that must stop the current recording."""
+
+    hardware_failure = True
+
+    def __init__(self, message, health=None):
+        super().__init__(message)
+        self.hardware_health = health or {}
+
+
+class PantheraHardwareRecoveryRequired(PantheraHardwareError):
+    """A camera recovered, but the current episode contains a gap and must be rerecorded."""
+
+    hardware_recovery_required = True
+    hardware_failure = False
+
 
 def default_cameras_factory() -> dict[str, CameraConfig]:
     """
@@ -131,6 +150,17 @@ def default_cameras_factory() -> dict[str, CameraConfig]:
                 if found_serials:
                     camera_map = {found_serials[0]: "wrist"}
 
+            # HTStation 可在创建任务时传入“视角 -> 序列号”映射。只有映射中的设备全部在线时才覆盖自动推荐，
+            # 这样用户确认的三个视角会稳定地写入 LeRobot 数据集；映射不完整则保留上面的兼容逻辑。
+            try:
+                requested = json.loads(os.environ.get("HTSTATION_CAMERA_MAPPING", "{}"))
+                requested_map = {str(serial): str(role) for role, serial in requested.items()} if isinstance(requested, dict) else {}
+                if requested_map and all(serial in found_serials for serial in requested_map):
+                    camera_map = requested_map
+                    logger.info("Using HTStation camera mapping: %s", camera_map)
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                logger.warning("Invalid HTSTATION_CAMERA_MAPPING; using automatic camera mapping: %s", exc)
+
             for cam_info in available_cameras:
                 serial = cam_info["id"]
 
@@ -224,6 +254,8 @@ class PantheraFollower(Robot):
             logger.info("Pre-added gripper to joint_names so action_features include it")
 
         self.cameras = make_cameras_from_configs(config.cameras)
+        self._camera_recovery_attempts = {name: 0 for name in self.cameras}
+        self._camera_recovery_limit = 2
 
         self.motor_map_inv = {}
         self.motor_map = {}
@@ -270,11 +302,29 @@ class PantheraFollower(Robot):
     def is_connected(self):
         return self.bus.is_connected and all(cam.is_connected for cam in self.cameras.values())
 
+    def get_connection_health(self):
+        cameras = {}
+        for name, camera in self.cameras.items():
+            cameras[name] = {
+                "connected": bool(camera.is_connected),
+                "recoveryAttempts": self._camera_recovery_attempts.get(name, 0),
+                "status": "good" if camera.is_connected and not self._camera_recovery_attempts.get(name, 0) else (
+                    "degraded" if camera.is_connected else "failed"
+                ),
+                "serialNumber": getattr(camera, "serial_number", None),
+            }
+        arm = self.bus.connection_health
+        status = "failed" if arm["status"] == "failed" or any(item["status"] == "failed" for item in cameras.values()) else (
+            "degraded" if arm["status"] == "degraded" or any(item["status"] == "degraded" for item in cameras.values()) else arm["status"]
+        )
+        return {"role": "follower", "status": status, "arm": arm, "cameras": cameras}
+
     def connect(self, calibrate=True):
         if self.is_connected:
             raise DeviceAlreadyConnectedError(f"{self} already connected")
 
         self.bus.connect()
+        self._camera_recovery_attempts = {name: 0 for name in self.cameras}
 
         # Verify motor count matches joint names
         if len(self.bus.htr_motors) < len(self.joint_names):
@@ -323,14 +373,15 @@ class PantheraFollower(Robot):
         logger.info(f"{self} connected.")
 
     def disconnect(self):
-        if not self.is_connected:
+        if self.bus.robot is None and all(not cam.is_connected for cam in self.cameras.values()):
             return
 
-        try:
-            logger.info("Moving to zero position before disconnecting...")
-            self.move_to_zero_position(duration_s=5.0)
-        except Exception as e:
-            logger.warning(f"Failed to move to zero position: {e}")
+        if self.is_connected:
+            try:
+                logger.info("Moving to zero position before disconnecting...")
+                self.move_to_zero_position(duration_s=5.0)
+            except Exception as e:
+                logger.warning(f"Failed to move to zero position: {e}")
 
         # Stop thread
         if self._thread:
@@ -340,7 +391,11 @@ class PantheraFollower(Robot):
 
         self.bus.disconnect()
         for cam in self.cameras.values():
-            cam.disconnect()
+            try:
+                if cam.is_connected:
+                    cam.disconnect()
+            except Exception as exc:
+                logger.warning("Failed to disconnect camera: %s", exc)
 
     @property
     def is_calibrated(self):
@@ -356,11 +411,58 @@ class PantheraFollower(Robot):
         # No-op for Panthera
         pass
 
-    def get_observation(self):
-        if not self.is_connected:
-            raise DeviceNotConnectedError(f"{self} is not connected.")
+    def _recover_camera(self, cam_key, camera):
+        attempts = self._camera_recovery_attempts.get(cam_key, 0)
+        if attempts >= self._camera_recovery_limit:
+            raise PantheraHardwareError(
+                f"相机 {cam_key} 已连续重连 {attempts} 次仍不稳定",
+                self.get_connection_health(),
+            )
+        self._camera_recovery_attempts[cam_key] = attempts + 1
+        logger.warning("Camera %s lost frames; restarting its pipeline (attempt %s/%s)", cam_key, attempts + 1, self._camera_recovery_limit)
+        try:
+            if camera.is_connected:
+                camera.disconnect()
+        except Exception as exc:
+            logger.warning("Camera %s cleanup before recovery failed: %s", cam_key, exc)
+        time.sleep(0.05)
+        try:
+            camera.connect()
+        except Exception as exc:
+            raise PantheraHardwareError(
+                f"相机 {cam_key} 重连失败：{exc}",
+                self.get_connection_health(),
+            ) from exc
+        raise PantheraHardwareRecoveryRequired(
+            f"相机 {cam_key} 已恢复连接，当前 Episode 需要重采",
+            self.get_connection_health(),
+        )
 
-        motor_vals = self.bus.sync_read("Present_Position")
+    def get_observation(self):
+        if not self.bus.is_connected:
+            raise PantheraConnectionError("Follower CAN 总线已断开", self.get_connection_health())
+        for cam_key, camera in self.cameras.items():
+            if not camera.is_connected and isinstance(camera, RealSenseCamera):
+                self._recover_camera(cam_key, camera)
+        if not self.is_connected:
+            raise PantheraHardwareError("Follower 相机未连接", self.get_connection_health())
+
+        motor_error = None
+        for attempt in range(3):
+            try:
+                motor_vals = self.bus.sync_read("Present_Position")
+                break
+            except PantheraConnectionError:
+                raise
+            except Exception as exc:
+                motor_error = exc
+                if attempt < 2:
+                    time.sleep(0.005)
+        else:
+            raise PantheraHardwareError(
+                f"Follower 电机状态连续读取失败：{motor_error}",
+                self.get_connection_health(),
+            ) from motor_error
 
         obs_dict = {}
         for m_name, val in motor_vals.items():
@@ -379,11 +481,15 @@ class PantheraFollower(Robot):
                 except TimeoutError:
                     if attempt == max_retries - 1:
                         logger.error(f"Timeout reading from {cam_key} after {max_retries} attempts.")
+                        if isinstance(cam, RealSenseCamera):
+                            self._recover_camera(cam_key, cam)
                         raise
                     # logger.warning(f"Timeout reading from {cam_key}, retrying ({attempt + 1}/{max_retries})...")
                     time.sleep(0.005) # Short wait before retry
                 except Exception as e:
                     logger.error(f"Error reading from {cam_key}: {e}")
+                    if isinstance(cam, RealSenseCamera):
+                        self._recover_camera(cam_key, cam)
                     raise e
 
             obs_dict[cam_key] = frame
@@ -446,7 +552,10 @@ class PantheraFollower(Robot):
 
             except Exception as e:
                 logger.error(f"Teaching-mode gravity compensation failed: {e}")
-
+                raise PantheraHardwareError(
+                    f"Follower 教学模式下发失败：{e}",
+                    self.get_connection_health(),
+                ) from e
             return action
 
         # Prepare full motor command arrays
@@ -539,6 +648,10 @@ class PantheraFollower(Robot):
 
         except Exception as e:
             logger.error(f"Failed to send action: {e}")
+            raise PantheraHardwareError(
+                f"Follower 电机指令下发失败：{e}",
+                self.get_connection_health(),
+            ) from e
 
         return action
 
@@ -565,8 +678,9 @@ class PantheraFollower(Robot):
 
         # Track position when entering hold mode
         hold_position = None
+        control_failures = 0
 
-        while not self._stop_event.is_set():
+        while not self._stop_event.is_set() and self.bus.is_connected:
             try:
                 # Only apply if no external action has been sent recently (e.g. > 0.5s)
                 if time.time() - self._last_action_time > 0.5:
@@ -631,10 +745,15 @@ class PantheraFollower(Robot):
                         logger.info("Leaving position hold mode")
 
                 # Sleep (200Hz)
+                control_failures = 0
                 time.sleep(0.005)
 
             except Exception as e:
                 logger.error(f"Error in control loop: {e}")
+                control_failures += 1
+                if control_failures >= 3:
+                    self.bus.mark_fault(e)
+                    break
                 time.sleep(0.1)
 
         # Cleanup: zero torque

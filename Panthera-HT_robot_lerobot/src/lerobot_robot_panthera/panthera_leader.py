@@ -11,7 +11,7 @@ from lerobot.teleoperators.config import TeleoperatorConfig
 from lerobot.teleoperators.teleoperator import Teleoperator
 from lerobot.utils.errors import DeviceAlreadyConnectedError, DeviceNotConnectedError
 
-from .motors.panthera_motors_bus import PantheraMotorsBus
+from .motors.panthera_motors_bus import PantheraConnectionError, PantheraMotorsBus
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +145,10 @@ class PantheraLeader(Teleoperator):
 
         return self.bus.is_connected
 
+    def get_connection_health(self):
+        arm = self.bus.connection_health
+        return {"role": "leader", "status": arm["status"], "arm": arm, "cameras": {}}
+
     @property
     def is_calibrated(self):
         """
@@ -219,14 +223,15 @@ class PantheraLeader(Teleoperator):
         Stops the background thread before disconnecting the motor bus.
         """
 
-        if not self.is_connected:
+        if self.bus.robot is None and not self.bus.htr_motors:
             return
 
-        try:
-            logger.info("Leader Moving to zero position before disconnecting...")
-            self.move_to_zero_position(duration_s=5.0)
-        except Exception as e:
-            logger.warning(f"Leader failed to move to zero position: {e}")
+        if self.is_connected:
+            try:
+                logger.info("Leader Moving to zero position before disconnecting...")
+                self.move_to_zero_position(duration_s=5.0)
+            except Exception as e:
+                logger.warning(f"Leader failed to move to zero position: {e}")
 
         if self._thread:
             self._stop_event.set()
@@ -269,26 +274,33 @@ class PantheraLeader(Teleoperator):
         """
 
         if not self.is_connected:
-            raise DeviceNotConnectedError(f"{self} is not connected")
+            raise PantheraConnectionError("Leader CAN 总线已断开", self.get_connection_health())
 
 
         with self._action_lock:
             if not self._latest_action:
 
-                try:
+                last_error = None
+                for attempt in range(3):
+                    try:
+                        motor_vals = self.bus.sync_read("Present_Position")
+                        action_dict = {}
 
-                    motor_vals = self.bus.sync_read("Present_Position")
-                    action_dict = {}
-
-                    for m_name, val in motor_vals.items():
-                        if m_name in self.motor_map:
-                            j_name = self.motor_map[m_name]
-                            action_dict[f"{j_name}.pos"] = val
-                    return action_dict
-                except Exception as e:
-
-                    logger.warning(f"Synchronous motor position read failed; returning default values: {e}")
-                    return {f"{name}.pos": 0.0 for name in self.joint_names}
+                        for m_name, val in motor_vals.items():
+                            if m_name in self.motor_map:
+                                j_name = self.motor_map[m_name]
+                                action_dict[f"{j_name}.pos"] = val
+                        return action_dict
+                    except PantheraConnectionError:
+                        raise
+                    except Exception as exc:
+                        last_error = exc
+                        if attempt < 2:
+                            time.sleep(0.005)
+                raise PantheraConnectionError(
+                    f"Leader 电机状态连续读取失败：{last_error}",
+                    self.get_connection_health(),
+                ) from last_error
 
 
             return self._latest_action.copy()
@@ -323,8 +335,9 @@ class PantheraLeader(Teleoperator):
         zero_vel = [0.0] * num_motors
 
         tau_limit_base = np.array([15.0, 30.0, 30.0, 15.0, 5.0, 5.0])
+        control_failures = 0
 
-        while not self._stop_event.is_set():
+        while not self._stop_event.is_set() and self.bus.is_connected:
             try:
 
                 vel = robot.get_current_vel()
@@ -383,13 +396,17 @@ class PantheraLeader(Teleoperator):
                     robot.Motors[6].pos_vel_tqe_kp_kd(1.6, 0.0, 0.0, 0.0, 0.0)
 
                 robot.motor_send_cmd()
+                control_failures = 0
 
                 time.sleep(0.005)
 
             except Exception as e:
 
                 logger.error(f"Control loop error: {e}")
-
+                control_failures += 1
+                if control_failures >= 3:
+                    self.bus.mark_fault(e)
+                    break
                 time.sleep(0.1)
 
 

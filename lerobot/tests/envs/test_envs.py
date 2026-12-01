@@ -16,6 +16,7 @@
 import importlib
 from dataclasses import dataclass, field
 
+import draccus
 import gymnasium as gym
 import numpy as np
 import pytest
@@ -23,22 +24,26 @@ import torch
 from gymnasium.envs.registration import register, registry as gym_registry
 from gymnasium.utils.env_checker import check_env
 
-import lerobot
 from lerobot.configs.types import PolicyFeature
-from lerobot.envs.configs import EnvConfig
+from lerobot.envs.configs import EnvConfig, HILSerlRobotEnvConfig
 from lerobot.envs.factory import make_env, make_env_config
-from lerobot.envs.utils import (
-    _normalize_hub_result,
-    _parse_hub_url,
-    preprocess_observation,
-)
+from lerobot.envs.utils import prepare_canonical_observation, preprocess_observation
+from lerobot.sim.integrations.envhub import _normalize_hub_result, _parse_hub_url
+from tests.fixtures.toy_env import DictObservationEnv, ToyEnvConfig
 from tests.utils import require_env
 
 OBS_TYPES = ["state", "pixels", "pixels_agent_pos"]
 
+ENV_TASK_PAIRS = [
+    ("aloha", "AlohaInsertion-v0"),
+    ("aloha", "AlohaTransferCube-v0"),
+    ("pusht", "PushT-v0"),
+]
+AVAILABLE_ENVS = ["aloha", "pusht"]
+
 
 @pytest.mark.parametrize("obs_type", OBS_TYPES)
-@pytest.mark.parametrize("env_name, env_task", lerobot.env_task_pairs)
+@pytest.mark.parametrize("env_name, env_task", ENV_TASK_PAIRS)
 @require_env
 def test_env(env_name, env_task, obs_type):
     if env_name == "aloha" and obs_type == "state":
@@ -51,7 +56,7 @@ def test_env(env_name, env_task, obs_type):
     env.close()
 
 
-@pytest.mark.parametrize("env_name", lerobot.available_envs)
+@pytest.mark.parametrize("env_name", AVAILABLE_ENVS)
 @require_env
 def test_factory(env_name):
     cfg = make_env_config(env_name)
@@ -60,7 +65,11 @@ def test_factory(env_name):
     task_id = next(iter(envs[suite_name]))
     env = envs[suite_name][task_id]
     obs, _ = env.reset()
-    obs = preprocess_observation(obs)
+    obs = (
+        prepare_canonical_observation(obs)
+        if env.metadata.get("canonical_observations", False)
+        else preprocess_observation(obs)
+    )
 
     # test image keys are float32 in range [0,1]
     for key in obs:
@@ -100,11 +109,11 @@ def test_factory_custom_gym_id():
             return {}
 
     try:
-        register(id=gym_id, entry_point="gymnasium.envs.classic_control:CartPoleEnv")
+        register(id=gym_id, entry_point=DictObservationEnv)
 
         cfg = DummyEnv()
         envs_dict = make_env(cfg, n_envs=1)
-        dummy_envs = envs_dict["dummy"]
+        dummy_envs = envs_dict["DummyTask-v0"]
         assert len(dummy_envs) == 1
         env = next(iter(dummy_envs.values()))
         assert env is not None and isinstance(env, gym.vector.VectorEnv)
@@ -266,3 +275,31 @@ def test_make_env_from_hub_async():
 
     # clean up
     env.close()
+
+
+def test_gym_manipulator_points_to_the_real_robot_entry_points():
+    # It drives a physical robot, so make_env must not look for a `gym_gym_manipulator` package.
+    with pytest.raises(NotImplementedError, match="real-robot environment") as e:
+        make_env(HILSerlRobotEnvConfig(), n_envs=1)
+    assert "lerobot.rl.gym_manipulator" in str(e.value)
+    assert "lerobot.rl.eval_policy" in str(e.value)
+
+
+def test_env_server_options_are_one_optional_group():
+    assert ToyEnvConfig().server is None and draccus.encode(ToyEnvConfig())["server"] is None
+    config = draccus.parse(
+        ToyEnvConfig, args=["--server.endpoint=tcp/127.0.0.1:7448", "--server.encoding=jpeg"]
+    )
+    assert (config.server.endpoint, config.server.encoding) == ("tcp/127.0.0.1:7448", "jpeg")
+    with pytest.raises(draccus.utils.DecodingError, match="endpoint"):
+        draccus.parse(ToyEnvConfig, args=["--server.encoding=jpeg"])
+    # A typo fails while parsing the command line, not when the client starts.
+    with pytest.raises(SystemExit):
+        draccus.parse(ToyEnvConfig, args=["--server.endpoint=tcp/127.0.0.1:7448", "--server.encoding=jpg"])
+
+
+def test_env_config_saves_only_its_settings():
+    # Saved with a training config after its env is built; the env's description is runtime state.
+    config = ToyEnvConfig()
+    config.create_env().close()
+    assert "descriptor" not in draccus.encode(config)

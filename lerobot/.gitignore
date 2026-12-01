@@ -25,7 +25,6 @@ node_modules/
 
 # Lock files
 poetry.lock
-uv.lock
 Pipfile.lock
 
 ### Build & Distribution ###
@@ -157,8 +156,8 @@ nautilus/*.yaml
 sbatch*.sh
 
 ### Miscellaneous ###
-# W&B
-wandb/
+# Trackio artifact downloads
+.trackio/
 
 # Dev scripts
 .dev/

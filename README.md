@@ -28,7 +28,7 @@ Panthera-HT_lerobot/
 
 ### 环境要求
 
-- Python 3.10 推荐。
+- 项目内的 LeRobot 基于上游 `v0.7.0`（`410c095`），要求 Python 3.12 或更高版本。
 - Panthera-HT SDK 需要与本项目并行放置。
 - RealSense 相机驱动需要正常安装。
 - 机器人参数文件默认从 `../Panthera-HT_SDK/panthera_python/robot_param/` 查找。
@@ -44,11 +44,11 @@ Panthera-HT/
 ### 安装
 
 ```bash
-conda create -n lerobot python=3.10
-conda activate lerobot
+conda create -n panthera-lerobot-v070 python=3.12
+conda activate panthera-lerobot-v070
 
 cd Panthera-HT_lerobot
-pip install -e lerobot
+pip install -e "./lerobot[core_scripts,training]"
 pip install -e Panthera-HT_robot_lerobot
 pip install pynput pin pyrealsense2
 ```
@@ -102,8 +102,9 @@ python lerobot_record.py \
 python lerobot_train.py \
   --dataset.repo_id=local/panthera_demo \
   --policy.type=act \
+  --policy.push_to_hub=false \
   --output_dir=outputs/train/panthera_act \
-  --wandb.enable=false \
+  --trackio.enable=false \
   --batch_size=4 \
   --steps=50000 \
   --save_freq=10000 \
@@ -167,7 +168,7 @@ Panthera-HT_lerobot/
 
 ### Requirements
 
-- Python 3.10 is recommended.
+- The bundled LeRobot is based on upstream `v0.7.0` (`410c095`) and requires Python 3.12 or newer.
 - The Panthera-HT SDK should be placed next to this repository.
 - RealSense camera drivers must be installed and working.
 - Robot parameter files are searched under `../Panthera-HT_SDK/panthera_python/robot_param/` by default.
@@ -183,11 +184,11 @@ Panthera-HT/
 ### Installation
 
 ```bash
-conda create -n lerobot python=3.10
-conda activate lerobot
+conda create -n panthera-lerobot-v070 python=3.12
+conda activate panthera-lerobot-v070
 
 cd Panthera-HT_lerobot
-pip install -e lerobot
+pip install -e "./lerobot[core_scripts,training]"
 pip install -e Panthera-HT_robot_lerobot
 pip install pynput pin pyrealsense2
 ```
@@ -241,8 +242,9 @@ Train an ACT policy:
 python lerobot_train.py \
   --dataset.repo_id=local/panthera_demo \
   --policy.type=act \
+  --policy.push_to_hub=false \
   --output_dir=outputs/train/panthera_act \
-  --wandb.enable=false \
+  --trackio.enable=false \
   --batch_size=4 \
   --steps=50000 \
   --save_freq=10000 \

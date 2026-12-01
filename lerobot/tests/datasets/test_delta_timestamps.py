@@ -13,11 +13,15 @@
 # limitations under the License.
 import pytest
 
-from lerobot.datasets.utils import (
+pytest.importorskip("datasets", reason="datasets is required (install lerobot[dataset])")
+
+from lerobot.datasets.feature_utils import (
     check_delta_timestamps,
     get_delta_indices,
 )
 from tests.fixtures.constants import DUMMY_MOTOR_FEATURES
+
+pytestmark = pytest.mark.dataset
 
 
 @pytest.fixture(scope="module")

@@ -14,15 +14,19 @@
 
 import abc
 import builtins
+import logging
 from pathlib import Path
 from typing import Any
 
 import draccus
 
-from lerobot.motors.motors_bus import MotorCalibration
+from lerobot.lerobot_types import RobotAction
+from lerobot.motors.motors_bus import MotorCalibration, MotorsBusBase
 from lerobot.utils.constants import HF_LEROBOT_CALIBRATION, TELEOPERATORS
 
 from .config import TeleoperatorConfig
+
+logger = logging.getLogger(__name__)
 
 
 class Teleoperator(abc.ABC):
@@ -56,6 +60,32 @@ class Teleoperator(abc.ABC):
 
     def __str__(self) -> str:
         return f"{self.id} {self.__class__.__name__}"
+
+    def __enter__(self):
+        """
+        Context manager entry.
+        Automatically connects to the camera.
+        """
+        self.connect()
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        """
+        Context manager exit.
+        Automatically disconnects, ensuring resources are released even on error.
+        """
+        self.disconnect()
+
+    def __del__(self) -> None:
+        """
+        Destructor safety net.
+        Attempts to disconnect if the object is garbage collected without cleanup.
+        """
+        try:
+            if self.is_connected:
+                self.disconnect()
+        except Exception:  # nosec B110
+            pass
 
     @property
     @abc.abstractmethod
@@ -141,6 +171,22 @@ class Teleoperator(abc.ABC):
         with open(fpath, "w") as f, draccus.config_type("json"):
             draccus.dump(self.calibration, f, indent=4)
 
+    def _keep_calibration_file(self, bus: MotorsBusBase) -> bool:
+        """Offer the calibration file of this id instead of a new calibration. When the user keeps it, write
+        it to `bus` with the torque off, so that the motors store it, and return True."""
+        if self.calibration:
+            user_input = input(
+                f"Press ENTER to use provided calibration file associated with the id {self.id}, or type 'c' and press ENTER to run calibration: "
+            )
+            if user_input.strip().lower() != "c":
+                logger.info(f"Writing calibration file associated with the id {self.id} to the motors")
+                bus.disable_torque()
+                bus.write_calibration(self.calibration)
+                return True
+
+        logger.info(f"\nRunning calibration of {self}")
+        return False
+
     @abc.abstractmethod
     def configure(self) -> None:
         """
@@ -150,12 +196,12 @@ class Teleoperator(abc.ABC):
         pass
 
     @abc.abstractmethod
-    def get_action(self) -> dict[str, Any]:
+    def get_action(self) -> RobotAction:
         """
         Retrieve the current action from the teleoperator.
 
         Returns:
-            dict[str, Any]: A flat dictionary representing the teleoperator's current actions. Its
+            RobotAction: A flat dictionary representing the teleoperator's current actions. Its
                 structure should match :pymeth:`observation_features`.
         """
         pass

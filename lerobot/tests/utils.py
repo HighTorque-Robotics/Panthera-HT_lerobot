@@ -13,29 +13,25 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import importlib
 import os
 import platform
+import sys
+import time
+from collections.abc import Callable
 from functools import wraps
+from types import ModuleType
+from unittest.mock import MagicMock
 
 import pytest
 import torch
 
-from lerobot import available_cameras, available_motors, available_robots
+from lerobot.sim import SimConfig
+from lerobot.utils.device_utils import auto_select_torch_device
 from lerobot.utils.import_utils import is_package_available
 
-DEVICE = os.environ.get("LEROBOT_TEST_DEVICE", "cuda") if torch.cuda.is_available() else "cpu"
+DEVICE = os.environ.get("LEROBOT_TEST_DEVICE", str(auto_select_torch_device()))
 
-TEST_ROBOT_TYPES = []
-for robot_type in available_robots:
-    TEST_ROBOT_TYPES += [(robot_type, True), (robot_type, False)]
-
-TEST_CAMERA_TYPES = []
-for camera_type in available_cameras:
-    TEST_CAMERA_TYPES += [(camera_type, True), (camera_type, False)]
-
-TEST_MOTOR_TYPES = []
-for motor_type in available_motors:
-    TEST_MOTOR_TYPES += [(motor_type, True), (motor_type, False)]
 
 # Camera indices used for connecting physical cameras
 OPENCV_CAMERA_INDEX = int(os.environ.get("LEROBOT_TEST_OPENCV_CAMERA_INDEX", 0))
@@ -104,6 +100,23 @@ def require_cuda(func):
             pytest.skip("requires cuda")
         return func(*args, **kwargs)
 
+    wrapper.requires_cuda = True  # read by tests/conftest.py to mark the test `gpu`
+    return wrapper
+
+
+def require_hf_token(func):
+    """
+    Decorator that skips the test if no Hugging Face Hub token is available.
+    """
+
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        from huggingface_hub import get_token
+
+        if get_token() is None:
+            pytest.skip("requires HF token for gated model access")
+        return func(*args, **kwargs)
+
     return wrapper
 
 
@@ -135,7 +148,7 @@ def require_env(func):
     return wrapper
 
 
-def require_package_arg(func):
+def skip_if_package_arg_missing(func):
     """
     Decorator that skips the test if the required package is not installed.
     This is similar to `require_env` but more general in that it can check any package (not just environments).
@@ -167,7 +180,7 @@ def require_package_arg(func):
     return wrapper
 
 
-def require_package(package_name):
+def skip_if_package_missing(package_name, import_name=None):
     """
     Decorator that skips the test if the specified package is not installed.
     """
@@ -175,10 +188,44 @@ def require_package(package_name):
     def decorator(func):
         @wraps(func)
         def wrapper(*args, **kwargs):
-            if not is_package_available(package_name):
+            if not is_package_available(pkg_name=package_name, import_name=import_name):
                 pytest.skip(f"{package_name} not installed")
             return func(*args, **kwargs)
 
         return wrapper
 
     return decorator
+
+
+def wait_for(predicate: Callable[[], bool], timeout: float = 3.0) -> bool:
+    """Wait for a test-observable transition without a fixed sleep."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.005)
+    return predicate()
+
+
+def import_without_simulator(name: str, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """Import the integration ``name``, stubbing the simulator's own packages when they are not installed."""
+    before = set(sys.modules)
+    try:
+        while True:
+            try:
+                return importlib.import_module(f"lerobot.sim.integrations.{name}")
+            except ModuleNotFoundError as error:
+                if not error.name or error.name.startswith("lerobot"):
+                    raise
+                monkeypatch.setitem(sys.modules, error.name, MagicMock())
+    finally:
+        # An integration imported against stubs must not leak into other tests.
+        for module in set(sys.modules) - before:
+            if module.startswith("lerobot.sim.integrations."):
+                monkeypatch.setitem(sys.modules, module, sys.modules.pop(module))
+
+
+def resolve_without_simulator(settings: dict, monkeypatch: pytest.MonkeyPatch) -> SimConfig:
+    """``SimConfig.resolve``, stubbing the simulator's own packages when they are not installed."""
+    import_without_simulator(settings["type"], monkeypatch)
+    return SimConfig.resolve(settings)

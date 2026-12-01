@@ -107,16 +107,15 @@ def default_cameras_factory() -> dict[str, CameraConfig]:
                 return cameras
 
     except Exception as e:
-        logger.error(f"Failed to auto-detect RealSense cameras: {e}")
-        raise RuntimeError(
-            f"Camera detection failed: {e}\n"
-            "Dual-arm leader-follower control requires a D435 top-view camera."
-        )
+        # Configuration parsing evaluates default factories for every registered
+        # robot, even when the selected robot is single-arm.  Camera discovery
+        # must therefore not abort CLI parsing.  The dual-arm runtime check in
+        # ``connect`` below still enforces that a camera configuration exists.
+        logger.warning(f"Failed to auto-detect RealSense cameras: {e}")
+        return {}
 
-    raise RuntimeError(
-        "No RealSense cameras were detected\n"
-        "Dual-arm leader-follower control requires a D435 top-view camera."
-    )
+    logger.warning("No RealSense cameras were detected for dual-arm mode")
+    return {}
 
 @RobotConfig.register_subclass("panthera_dual_follower")
 @dataclass
@@ -245,6 +244,12 @@ class PantheraDualFollower(Robot):
     def connect(self, calibrate=True):
         if self.is_connected:
             raise DeviceAlreadyConnectedError(f"{self} connected")
+
+        if not self.cameras:
+            raise RuntimeError(
+                "Dual-arm Panthera control requires at least one configured RealSense camera, "
+                "including the required top-view camera."
+            )
 
         # ==================== Connecting left arm ====================
         logger.info("Connecting left arm...")
@@ -376,6 +381,8 @@ class PantheraDualFollower(Robot):
         return obs_dict
 
     def send_action(self, action):
+        if not self.is_connected:
+            raise DeviceNotConnectedError(f"{self} is not connected.")
         self._last_action_time = time.time()
 
         if self.teaching_mode:

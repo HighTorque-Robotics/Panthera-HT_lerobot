@@ -45,13 +45,13 @@ X-VLA shows that generalist robot intelligence does not require increasingly com
 After installing LeRobot, install the X-VLA dependencies:
 
 ```bash
-pip install -e .[xvla]
+pip install -e ".[xvla]"
 ```
 
-After the new release, you'll be able to do:
+If you installed LeRobot from PyPI instead:
 
 ```bash
-pip install lerobot[xvla]
+pip install 'lerobot[xvla]'
 ```
 
 ## Quick Start
@@ -136,7 +136,7 @@ lerobot-train \
   --policy.freeze_vision_encoder=false \
   --policy.freeze_language_encoder=false \
   --policy.train_policy_transformer=true \
-  --policy.train_soft_prompts=true \
+  --policy.train_soft_prompts=true
 ```
 
 ### Training Parameters Explained
@@ -154,7 +154,7 @@ lerobot-train \
 
 ```bash
 lerobot-train \
-  --dataset.repo_id=pepijn223/bimanual-so100-handover-cube \
+  --dataset.repo_id=<USER>/bimanual-so100-handover-cube \
   --output_dir=./outputs/xvla_bimanual \
   --job_name=xvla_so101_training \
   --policy.path="lerobot/xvla-base" \
@@ -220,7 +220,7 @@ REAL_DIM = 12
 # Postprocessing: Trim 20D predictions to 12D for deployment
 ```
 
-See the [action_hub.py](/home/jade_choghari/robot/lerobot/src/lerobot/policies/xvla/action_hub.py) implementation for details.
+See the [action_hub.py](https://github.com/huggingface/lerobot/blob/main/src/lerobot/policies/xvla/action_hub.py) implementation for details.
 
 #### Auto Action Mode (Recommended)
 
@@ -296,14 +296,14 @@ X-VLA requires specific preprocessing and postprocessing steps for proper operat
 
 #### Example Custom Processor
 
-For LIBERO environments, a custom processor handles the specific observation format:
+For LIBERO environments, a custom processor turns the canonical observation into the input X-VLA was trained on:
 
 ```python
 from lerobot.policies.xvla.processor_xvla import LiberoProcessorStep
 
 processor = LiberoProcessorStep()
-# Handles robot_state dictionary, converts rotation matrices to 6D representation
-# Applies 180° image rotation for camera convention
+# Builds the 9D state from the canonical 8D state, with the end-effector rotation in 6D
+# Rotates the wrist camera back, since the LIBERO integration rotates every camera by 180°
 ```
 
 ### 4. Configuration Parameters
@@ -345,6 +345,7 @@ If your robot has a unique action space, you can create a custom action mode:
 
 ```python
 from lerobot.policies.xvla.action_hub import BaseActionSpace, register_action
+import torch
 import torch.nn as nn
 
 @register_action("my_custom_robot")
@@ -418,7 +419,7 @@ Create a custom preprocessing pipeline for your environment:
 
 ```python
 from lerobot.processor import PolicyProcessorPipeline
-from lerobot.policies.xvla.processor_xvla import (
+from lerobot.policies.xvla import (
     XVLAImageToFloatProcessorStep,
     XVLAImageNetNormalizeProcessorStep,
     XVLAAddDomainIdProcessorStep,
@@ -519,9 +520,9 @@ If you use X-VLA in your research, please cite:
 
 - [X-VLA Paper](https://arxiv.org/pdf/2510.10274)
 - [LeRobot Documentation](https://github.com/huggingface/lerobot)
-- [Action Registry Implementation](https://github.com/huggingface/lerobot/src/lerobot/policies/xvla/action_hub.py)
-- [Processor Implementation](https://github.com/huggingface/lerobot/src/lerobot/policies/xvla/processor_xvla.py)
-- [Model Configuration](https://github.com/huggingface/lerobot/src/lerobot/policies/xvla/configuration_xvla.py)
+- [Action Registry Implementation](https://github.com/huggingface/lerobot/blob/main/src/lerobot/policies/xvla/action_hub.py)
+- [Processor Implementation](https://github.com/huggingface/lerobot/blob/main/src/lerobot/policies/xvla/processor_xvla.py)
+- [Model Configuration](https://github.com/huggingface/lerobot/blob/main/src/lerobot/policies/xvla/configuration_xvla.py)
 
 ## Contributing
 
